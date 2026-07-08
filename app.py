@@ -33,7 +33,7 @@ def talk_to_groq(user_history):
     }
     messages = [{"role": "system", "content": SYSTEM_PROMPT}] + user_history
     payload = {
-        "model": "llama-3.3-70b-specdec",
+        "model": "llama3-70b-8192", # Corrected to standard stable model identifier
         "messages": messages,
         "response_format": {"type": "json_object"},
         "temperature": 0.8
@@ -54,6 +54,7 @@ def talk_to_groq(user_history):
 
 @app.route("/webhook", methods=["GET", "POST"])
 def webhook():
+    # Meta Handshake Verification
     if request.method == "GET":
         verify_token = "MY_SUPER_SECRET_TOKEN_123"
         mode = request.args.get("hub.mode")
@@ -63,42 +64,58 @@ def webhook():
             return challenge, 200
         return "Verification failed", 403
 
+    # Intercept Live WhatsApp Data
     if request.method == "POST":
         data = request.json
+        print("RAW PAYLOAD RECEIVED:", json.dumps(data)) # Forces a clear visibility trace
+        
         try:
-            entry = data['entry'][0]['changes'][0]['value']
-            if 'messages' in entry:
-                message_obj = entry['messages'][0]
-                from_number = message_obj['from']
-                
-                user_input = ""
-                if message_obj['type'] == 'text':
-                    user_input = message_obj['text']['body']
-                elif message_obj['type'] == 'interactive':
-                    user_input = message_obj['interactive']['button_reply']['title']
-                
-                if not user_input:
-                    return jsonify({"status": "ignored"}), 200
-
-                if from_number not in USER_STATES:
-                    USER_STATES[from_number] = {"history": [], "turn": 0}
-                
-                USER_STATES[from_number]["history"].append({"role": "user", "content": user_input})
-                USER_STATES[from_number]["turn"] += 1
-                
-                game_blueprint = talk_to_groq(USER_STATES[from_number]["history"])
-                USER_STATES[from_number]["history"].append({"role": "assistant", "content": json.dumps(game_blueprint)})
-                
-                cleaned_prompt = game_blueprint['image_prompt'].replace(" ", "_")
-                image_url = f"https://pollinations.ai{cleaned_prompt}?width=1024&height=1024&nologo=true"
-                
-                print(f"\n--- GAME UPDATE FOR {from_number} (Turn {USER_STATES[from_number]['turn']}) ---")
-                print(f"Story: {game_blueprint['story_text']}")
-                print(f"Image Link: {image_url}")
-                print(f"Buttons: [ {game_blueprint['choice_A']} ] or [ {game_blueprint['choice_B']} ]\n")
-                
+            # Flatten arrays to prevent deep parsing errors
+            if 'entry' in data and len(data['entry']) > 0:
+                changes = data['entry'][0].get('changes', [])
+                if len(changes) > 0:
+                    value = changes[0].get('value', {})
+                    messages = value.get('messages', [])
+                    
+                    if len(messages) > 0:
+                        message_obj = messages[0]
+                        from_number = message_obj.get('from')
+                        msg_type = message_obj.get('type')
+                        
+                        user_input = ""
+                        if msg_type == 'text' and 'text' in message_obj:
+                            user_input = message_obj['text'].get('body', '')
+                        elif msg_type == 'interactive' and 'interactive' in message_obj:
+                            # Safely targets incoming custom button press titles
+                            user_input = message_obj['interactive'].get('button_reply', {}).get('title', '')
+                        
+                        if user_input:
+                            print(f"SUCCESS! Message extracted from {from_number}: {user_input}")
+                            
+                            # Update local session engine
+                            if from_number not in USER_STATES:
+                                USER_STATES[from_number] = {"history": [], "turn": 0}
+                            
+                            USER_STATES[from_number]["history"].append({"role": "user", "content": user_input})
+                            USER_STATES[from_number]["turn"] += 1
+                            
+                            # Invoke LLM
+                            game_blueprint = talk_to_groq(USER_STATES[from_number]["history"])
+                            USER_STATES[from_number]["history"].append({"role": "assistant", "content": json.dumps(game_blueprint)})
+                            
+                            cleaned_prompt = game_blueprint['image_prompt'].replace(" ", "_")
+                            image_url = f"https://pollinations.ai{cleaned_prompt}?width=1024&height=1024&nologo=true"
+                            
+                            print(f"\n==========================================")
+                            print(f"🌟 GAME ENGINE LOG UPDATE (Turn {USER_STATES[from_number]['turn']})")
+                            print(f"Target Number: {from_number}")
+                            print(f"Story Block: {game_blueprint['story_text']}")
+                            print(f"Art Pipeline Link: {image_url}")
+                            print(f"Choices Created: [A] {game_blueprint['choice_A']} | [B] {game_blueprint['choice_B']}")
+                            print(f"==========================================\n")
+                            
         except Exception as e:
-            print(f"Parsing Payload Error: {e}")
+            print(f"Internal Pipeline Error: {e}")
             
         return jsonify({"status": "success"}), 200
 
